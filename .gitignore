@@ -1,0 +1,25 @@
+# Python & Virtualenv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local runtime state & databases
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/long_term_memory.json
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+*.json.key
+credentials*.json
+
+# OS artifacts
+.DS_Store

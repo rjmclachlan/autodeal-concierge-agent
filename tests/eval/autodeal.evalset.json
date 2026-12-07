@@ -1,0 +1,193 @@
+{
+  "eval_set_id": "autodeal_concierge_eval_set",
+  "name": "AutoDeal Concierge Golden Evaluation Suite",
+  "description": "Trajectory and groundedness evaluations covering inventory discovery, OTD calculation, negotiation playbook generation, and dealer quote benchmarking.",
+  "eval_cases": [
+    {
+      "eval_id": "case_01_inventory_discovery",
+      "session_input": {
+        "app_name": "autodeal_agent",
+        "user_id": "eval_buyer"
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_01",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Find S5 Sportback Premium Plus cars with Sport Adaptive Damping under $70,000."
+              }
+            ]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "name": "search_inventory",
+                "args": {
+                  "model": "S5 Sportback",
+                  "trim": "Premium Plus",
+                  "max_price": 70000.0,
+                  "require_adaptive_damping": true
+                }
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Found matching synthetic S5 Sportback Premium Plus listings including WAUSYNT0000001031 at Bayfront Luxury Motors and WAUSYNT0000001013 at Silicon Crest Motors."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "case_02_save_prefs_and_score",
+      "session_input": {
+        "app_name": "autodeal_agent",
+        "user_id": "eval_buyer"
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_02",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Save my budget at $74,000 OTD with 9.75% sales tax, then evaluate VIN WAUSYNT0000001013."
+              }
+            ]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "name": "save_buyer_preferences",
+                "args": {
+                  "max_otd_budget": 74000.0,
+                  "sales_tax_rate_pct": 9.75
+                }
+              },
+              {
+                "name": "score_vehicle_deal",
+                "args": {
+                  "vin": "WAUSYNT0000001013"
+                }
+              },
+              {
+                "name": "calculate_otd_matrix",
+                "args": {
+                  "vin": "WAUSYNT0000001013"
+                }
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Saved your $74,000 OTD budget and 9.75% tax rate. Evaluated VIN WAUSYNT0000001013 at Silicon Crest Motors with its 0-100 deal score and 3-tier OTD targets."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "case_03_full_negotiation_playbook",
+      "session_input": {
+        "app_name": "autodeal_agent",
+        "user_id": "eval_buyer"
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_03",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Build a complete cross-shop negotiation playbook and counter-offer email for VIN WAUSYNT0000001031."
+              }
+            ]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "name": "score_vehicle_deal",
+                "args": {
+                  "vin": "WAUSYNT0000001031"
+                }
+              },
+              {
+                "name": "calculate_otd_matrix",
+                "args": {
+                  "vin": "WAUSYNT0000001031"
+                }
+              },
+              {
+                "name": "analyze_market_intelligence",
+                "args": {
+                  "vin": "WAUSYNT0000001031"
+                }
+              },
+              {
+                "name": "approve_negotiation_strategy",
+                "args": {}
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Here is your verified 3-tier OTD offer table, dealer archetype playbook, and ready-to-send counter-offer email for VIN WAUSYNT0000001031."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "case_04_quote_benchmarking",
+      "session_input": {
+        "app_name": "autodeal_agent",
+        "user_id": "eval_buyer"
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_04",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "The dealer quoted $68,500 selling price plus $1,495 mandatory add-ons on VIN WAUSYNT0000001013. Log this quote and tell me if I should counter or walk."
+              }
+            ]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "name": "log_dealer_quote",
+                "args": {
+                  "vin": "WAUSYNT0000001013",
+                  "quoted_selling_price": 68500.0,
+                  "mandatory_addons": 1495.0
+                }
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Logged the quote for WAUSYNT0000001013. Because the quote exceeds the Tier 3 walk-away ceiling and includes $1,495 in add-ons, the verdict is WALK_AWAY / counter back at the Tier 1/2 clean OTD target with $0 add-ons."
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,244 @@
+"""Buyer preferences, quote logging, and loop-termination tools."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from google.adk.tools import ToolContext
+
+from autodeal_agent.config import DEFAULT_BUYER_PROFILE
+from autodeal_agent.db import repository
+from autodeal_agent.domain.otd import compute_otd_breakdown, compute_otd_matrix
+from autodeal_agent.schemas import BuyerPreferences, QuoteComparisonResult
+
+
+def save_buyer_preferences(
+    max_otd_budget: float | None = None,
+    preferred_trim: str | None = None,
+    require_adaptive_damping: bool | None = None,
+    require_sport_seats: bool | None = None,
+    sales_tax_rate_pct: float | None = None,
+    finance_apr_pct: float | None = None,
+    target_region: str | None = None,
+    tool_context: ToolContext | None = None,
+) -> dict[str, Any]:
+    """Save or update buyer budget, spec requirements, and tax/APR assumptions.
+
+    Persists preferences under user:preferences in session state and marks session
+    memory dirty so preferences carry over across future sessions.
+
+    Args:
+        max_otd_budget: Target maximum Out-The-Door budget in USD.
+        preferred_trim: Preferred trim level (e.g., 'Premium Plus', 'Prestige').
+        require_adaptive_damping: Whether Sport Adaptive Damping suspension is required.
+        require_sport_seats: Whether Sport Seats Plus (massage/ventilation) are required.
+        sales_tax_rate_pct: Local sales tax rate percentage (0-20).
+        finance_apr_pct: Expected financing APR percentage (0-25).
+        target_region: Preferred geographic search region.
+        tool_context: ADK tool context for state persistence.
+
+    Returns:
+        Structured dictionary confirming the validated buyer preferences.
+    """
+    current = dict(DEFAULT_BUYER_PROFILE)
+    if tool_context is not None and isinstance(tool_context.state.get("user:preferences"), dict):
+        current.update(tool_context.state["user:preferences"])
+
+    updates: dict[str, Any] = {
+        "max_otd_budget": max_otd_budget,
+        "preferred_trim": preferred_trim,
+        "require_adaptive_damping": require_adaptive_damping,
+        "require_sport_seats": require_sport_seats,
+        "sales_tax_rate_pct": sales_tax_rate_pct,
+        "finance_apr_pct": finance_apr_pct,
+        "target_region": target_region,
+    }
+    for key, val in updates.items():
+        if val is not None:
+            current[key] = val
+
+    try:
+        validated = BuyerPreferences(**current)
+    except Exception as exc:
+        return {
+            "status": "error",
+            "error_code": "INVALID_PREFERENCES",
+            "message": f"Invalid buyer preference value: {exc}",
+        }
+
+    prefs_dict = validated.model_dump()
+    if tool_context is not None:
+        tool_context.state["user:preferences"] = prefs_dict
+        tool_context.state["memory_dirty"] = True
+
+    return {"status": "ok", "preferences": prefs_dict}
+
+
+def get_buyer_preferences(tool_context: ToolContext | None = None) -> dict[str, Any]:
+    """Retrieve the active buyer budget, spec requirements, and tax/finance profile.
+
+    Args:
+        tool_context: ADK tool context containing user:preferences.
+
+    Returns:
+        Structured dictionary with current buyer preferences.
+    """
+    current = dict(DEFAULT_BUYER_PROFILE)
+    if tool_context is not None and isinstance(tool_context.state.get("user:preferences"), dict):
+        current.update(tool_context.state["user:preferences"])
+    return {"status": "ok", "preferences": BuyerPreferences(**current).model_dump()}
+
+
+def log_dealer_quote(
+    vin: str,
+    quoted_selling_price: float,
+    mandatory_addons: float = 0.0,
+    doc_fee: float = 85.0,
+    notes: str | None = None,
+    tool_context: ToolContext | None = None,
+) -> dict[str, Any]:
+    """Log an inbound dealer quote and benchmark it against deterministic OTD tiers.
+
+    Args:
+        vin: The 17-character synthetic vehicle VIN.
+        quoted_selling_price: Vehicle selling price quoted by the dealer (USD).
+        mandatory_addons: Total mandatory dealer add-ons included in the quote (USD).
+        doc_fee: Dealer documentation fee in USD (default 85.0).
+        notes: Optional salesperson or worksheet notes.
+        tool_context: ADK tool context for updating active_vin and negotiation_stage.
+
+    Returns:
+        Structured dictionary with persisted quote_id, calculated OTD, target tiers,
+        and deterministic verdict ('ACCEPT', 'COUNTER_HARD', or 'WALK_AWAY').
+    """
+    vehicle = repository.get_vehicle_by_vin(vin)
+    if vehicle is None:
+        return {
+            "status": "error",
+            "error_code": "VEHICLE_NOT_FOUND",
+            "message": f"Cannot log quote; VIN '{vin}' does not exist.",
+        }
+    if quoted_selling_price <= 0:
+        return {
+            "status": "error",
+            "error_code": "INVALID_PRICE",
+            "message": "quoted_selling_price must be greater than zero.",
+        }
+
+    prefs = dict(DEFAULT_BUYER_PROFILE)
+    if tool_context is not None and isinstance(tool_context.state.get("user:preferences"), dict):
+        prefs.update(tool_context.state["user:preferences"])
+
+    tax_pct = float(prefs.get("sales_tax_rate_pct", 9.75))
+    apr_pct = float(prefs.get("finance_apr_pct", 3.99))
+    credit = float(prefs.get("captive_credit_usd", 2500.0))
+
+    quote_fees = compute_otd_breakdown(
+        selling_price=float(quoted_selling_price),
+        sales_tax_rate_pct=tax_pct,
+        dealer_adds=float(mandatory_addons),
+        doc_fee=float(doc_fee),
+    )
+    quoted_otd = quote_fees["total_otd"]
+
+    matrix = compute_otd_matrix(
+        vehicle,
+        sales_tax_rate_pct=tax_pct,
+        finance_apr_pct=apr_pct,
+        captive_credit_usd=credit,
+    )
+    tier1_otd = matrix.tiers[0].total_otd
+    tier2_otd = matrix.tiers[1].total_otd
+    tier3_otd = matrix.tiers[2].total_otd
+
+    if quoted_otd <= tier2_otd and mandatory_addons <= 0.0:
+        verdict = "ACCEPT"
+        rec_counter = quoted_otd
+    elif quoted_otd <= tier3_otd:
+        verdict = "COUNTER_HARD"
+        rec_counter = tier2_otd
+    else:
+        verdict = "WALK_AWAY"
+        rec_counter = tier1_otd
+
+    quote_id = repository.insert_dealer_quote(
+        vin=vehicle["vin"],
+        dealer_name=vehicle["dealer_name"],
+        quoted_selling_price=float(quoted_selling_price),
+        doc_fee=float(doc_fee),
+        mandatory_addons_cost=float(mandatory_addons),
+        sales_tax=quote_fees["sales_tax"],
+        dmv_fees=quote_fees["dmv_fees"],
+        total_otd=quoted_otd,
+        verdict=verdict,
+        notes=notes,
+    )
+
+    if tool_context is not None:
+        tool_context.state["active_vin"] = vehicle["vin"]
+        tool_context.state["negotiation_stage"] = verdict
+        tool_context.state["memory_dirty"] = True
+
+    comparison = QuoteComparisonResult(
+        quote_id=quote_id,
+        vin=vehicle["vin"],
+        dealer_name=vehicle["dealer_name"],
+        quoted_selling_price=round(float(quoted_selling_price), 2),
+        mandatory_addons=round(float(mandatory_addons), 2),
+        doc_fee=round(float(doc_fee), 2),
+        quoted_otd=quoted_otd,
+        tier1_aggressive_otd=tier1_otd,
+        tier2_target_otd=tier2_otd,
+        tier3_walkaway_otd=tier3_otd,
+        verdict=verdict,
+        recommended_counter_otd=rec_counter,
+        notes=notes,
+    )
+    return {"status": "ok", "quote_comparison": comparison.model_dump()}
+
+
+def get_negotiation_history(vin: str) -> dict[str, Any]:
+    """Retrieve all logged dealer quotes and negotiation messages for a VIN.
+
+    Args:
+        vin: The 17-character synthetic vehicle VIN.
+
+    Returns:
+        Structured dictionary with quotes list and chronological negotiation logs.
+    """
+    vehicle = repository.get_vehicle_by_vin(vin)
+    if vehicle is None:
+        return {
+            "status": "error",
+            "error_code": "VEHICLE_NOT_FOUND",
+            "message": f"No vehicle found for VIN '{vin}'.",
+        }
+    history = repository.get_negotiation_history(vin)
+    return {"status": "ok", "history": history}
+
+
+def approve_negotiation_strategy(
+    approval_summary: str,
+    tool_context: ToolContext | None = None,
+) -> dict[str, Any]:
+    """Approve the drafted negotiation strategy and exit the critique refinement loop.
+
+    Called exclusively by the StrategyCriticAgent once all OTD math, add-on removals,
+    and comparable VIN citations in the draft strategy pass verification.
+
+    Args:
+        approval_summary: Concise summary of why the strategy passed verification.
+        tool_context: ADK tool context used to set actions.escalate = True.
+
+    Returns:
+        Structured confirmation dictionary.
+    """
+    if tool_context is not None:
+        tool_context.state["strategy_approved"] = True
+        tool_context.state["approval_summary"] = approval_summary
+        tool_context.actions.escalate = True
+
+    return {
+        "status": "approved",
+        "approval_summary": approval_summary,
+    }

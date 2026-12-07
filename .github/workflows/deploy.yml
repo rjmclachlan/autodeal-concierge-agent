@@ -1,0 +1,42 @@
+name: Deploy to Cloud Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      region:
+        description: "GCP region for Cloud Run deployment"
+        required: true
+        default: "us-central1"
+      service_name:
+        description: "Cloud Run service name"
+        required: true
+        default: "autodeal-concierge-agent"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud via Workload Identity
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Deploy container to Cloud Run
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ inputs.service_name }}
+          region: ${{ inputs.region }}
+          source: .
+          env_vars: |
+            GEMINI_MODEL=gemini-2.5-flash
+            OTEL_ENABLED=true
+          secrets: |
+            GOOGLE_API_KEY=google-api-key:latest
