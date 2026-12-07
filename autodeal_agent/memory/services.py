@@ -1,4 +1,4 @@
-"""Persistent session and cross-session memory services for ADK Runner."""
+"""Persistent session and PII-redacted cross-session memory services for ADK Runner."""
 
 from __future__ import annotations
 
@@ -19,16 +19,18 @@ from google.adk.sessions import (
 )
 
 from autodeal_agent.config import Settings, get_settings
+from autodeal_agent.observability.metrics import get_metrics_registry
+from autodeal_agent.observability.redaction import PIIRedactor
 
 logger = logging.getLogger("autodeal.memory")
 
 
 class PersistentJsonMemoryService(InMemoryMemoryService):
-    """Disk-backed extension of ADK InMemoryMemoryService for cross-session recall.
+    """Disk-backed extension of ADK InMemoryMemoryService with active PII redaction.
 
-    Persists session events to a local JSON store so buyer preferences and past
-    negotiation decisions survive process restarts without external cloud dependencies.
-    In production Vertex AI deployments, swap this factory for VertexAiMemoryBankService.
+    Scrubs sensitive PII (emails, phones, SSNs, credit cards, street addresses,
+    API secrets) before persisting session events to a local JSON store so buyer
+    preferences and negotiation history survive restarts safely.
     """
 
     def __init__(self, storage_path: str | Path) -> None:
@@ -81,9 +83,25 @@ class PersistentJsonMemoryService(InMemoryMemoryService):
         tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         tmp_path.replace(self.storage_path)
 
+    @staticmethod
+    def _redact_session_copy(session: Session) -> Session:
+        redacted_events: list[Event] = []
+        total_redactions = 0
+        for ev in session.events:
+            cleaned_ev, cnt = PIIRedactor.redact_event(ev)
+            redacted_events.append(cleaned_ev)
+            total_redactions += cnt
+        if total_redactions:
+            get_metrics_registry().record_pii_redactions(total_redactions)
+            logger.info(
+                "Redacted %d PII/secret span(s) prior to memory ingestion", total_redactions
+            )
+        return session.model_copy(update={"events": redacted_events})
+
     @override
     async def add_session_to_memory(self, session: Session) -> None:
-        await super().add_session_to_memory(session)
+        sanitized_session = self._redact_session_copy(session)
+        await super().add_session_to_memory(sanitized_session)
         self._flush_to_disk()
 
     @override
@@ -96,10 +114,20 @@ class PersistentJsonMemoryService(InMemoryMemoryService):
         session_id: str | None = None,
         custom_metadata: Mapping[str, object] | None = None,
     ) -> None:
+        sanitized_events: list[Event] = []
+        total_redactions = 0
+        for ev in events:
+            cleaned_ev, cnt = PIIRedactor.redact_event(ev)
+            sanitized_events.append(cleaned_ev)
+            total_redactions += cnt
+        if total_redactions:
+            get_metrics_registry().record_pii_redactions(total_redactions)
+            logger.info("Redacted %d PII/secret span(s) in event stream", total_redactions)
+
         await super().add_events_to_memory(
             app_name=app_name,
             user_id=user_id,
-            events=events,
+            events=sanitized_events,
             session_id=session_id,
             custom_metadata=custom_metadata,
         )
@@ -129,7 +157,6 @@ def create_session_service(
     cfg = settings or get_settings()
     db_url = cfg.session_db_url
     if db_url.startswith("sqlite:///"):
-        # Ensure parent directory exists and async driver is used
         raw_path = db_url.removeprefix("sqlite:///")
         Path(raw_path).parent.mkdir(parents=True, exist_ok=True)
         db_url = f"sqlite+aiosqlite:///{raw_path}"
@@ -141,6 +168,6 @@ def create_session_service(
 
 
 def create_memory_service(settings: Settings | None = None) -> BaseMemoryService:
-    """Create the disk-backed cross-session memory service."""
+    """Create the PII-redacted disk-backed cross-session memory service."""
     cfg = settings or get_settings()
     return PersistentJsonMemoryService(cfg.memory_file_path)

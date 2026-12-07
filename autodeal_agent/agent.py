@@ -1,11 +1,11 @@
-"""Multi-agent ADK orchestration graph for AutoDeal Concierge."""
+"""Multi-agent ADK orchestration graph with strategic model routing and HITL hooks."""
 
 from __future__ import annotations
 
 from google.adk.agents import LlmAgent, LoopAgent, ParallelAgent, SequentialAgent
 from google.adk.apps import App
-from google.adk.apps._configs import EventsCompactionConfig
-from google.adk.tools import load_memory
+from google.adk.apps._configs import EventsCompactionConfig, ResumabilityConfig
+from google.adk.tools import FunctionTool, load_memory
 
 from autodeal_agent.config import get_settings
 from autodeal_agent.observability.plugin import AutoDealObservabilityPlugin
@@ -20,6 +20,7 @@ from autodeal_agent.tools.negotiation_tools import (
     get_negotiation_history,
     log_dealer_quote,
     save_buyer_preferences,
+    send_counter_offer_email,
 )
 from autodeal_agent.tools.valuation_tools import (
     analyze_market_intelligence,
@@ -29,13 +30,26 @@ from autodeal_agent.tools.valuation_tools import (
 
 
 def build_agent_app(model_name: str | None = None) -> tuple[LlmAgent, App]:
-    """Construct the AutoDeal multi-agent hierarchy and wrap it in an ADK App."""
+    """Construct the AutoDeal multi-agent hierarchy with tiered model routing and HITL."""
     settings = get_settings()
-    model = model_name or settings.gemini_model
+
+    # Strategic model routing:
+    # - Fast/lightweight tier for deterministic tool-dispatch specialists
+    # - Balanced tier for primary user-facing intent routing and state orchestration
+    # - Reasoning tier for complex multi-source synthesis and mathematical verification
+    fast_model = model_name or settings.fast_model
+    coordinator_model = model_name or settings.coordinator_model
+    reasoning_model = model_name or settings.reasoning_model
+
+    # Explicit Human-in-the-Loop (HITL) gate for outbound dealer offer dispatch
+    hitl_send_offer_tool = FunctionTool(
+        send_counter_offer_email,
+        require_confirmation=True,
+    )
 
     inventory_scout = LlmAgent(
         name="InventoryScoutAgent",
-        model=model,
+        model=fast_model,
         description=(
             "Discovers synthetic Bay Area inventory, inspects VIN specifications, "
             "and surfaces recent multi-channel price drops."
@@ -53,7 +67,7 @@ Rules:
 
     valuation_analyst = LlmAgent(
         name="ValuationAnalystAgent",
-        model=model,
+        model=fast_model,
         description=(
             "Computes deterministic 0-100 deal scores and 3-tier Out-The-Door (OTD) "
             "pricing matrices with statutory fees and captive credit arbitrage."
@@ -72,7 +86,7 @@ For the requested VIN (or active VIN in context):
 
     market_intel_analyst = LlmAgent(
         name="MarketIntelAnalystAgent",
-        model=model,
+        model=fast_model,
         description=(
             "Assesses dealer markdown archetypes, regional floorplan carrying costs, "
             "cross-shop comparables, and prior negotiation history."
@@ -96,7 +110,7 @@ For the requested VIN:
 
     negotiation_strategist = LlmAgent(
         name="NegotiationStrategistAgent",
-        model=model,
+        model=reasoning_model,
         description=(
             "Synthesizes valuation math and cross-shop leverage into a 3-tier OTD offer "
             "playbook and ready-to-send dealer counter-offer email."
@@ -120,7 +134,7 @@ Never invent VINs, dollar amounts, or add-on terms not present in the reports.""
 
     strategy_critic = LlmAgent(
         name="StrategyCriticAgent",
-        model=model,
+        model=reasoning_model,
         description=(
             "Audits the drafted negotiation strategy for mathematical fidelity, add-on "
             "removal, and grounded comp citations before approving."
@@ -158,10 +172,10 @@ If ANY check fails, do NOT call `approve_negotiation_strategy`; instead output s
 
     coordinator = LlmAgent(
         name="AutoDealCoordinator",
-        model=model,
+        model=coordinator_model,
         description=(
             "Primary concierge orchestrator managing buyer preferences, memory recall, "
-            "inventory discovery, deal analysis pipelines, and live quote benchmarking."
+            "inventory discovery, deal analysis pipelines, quote benchmarking, and HITL offer dispatch."
         ),
         instruction="""You are AutoDeal Concierge, an objective, data-driven synthetic car-buying advisor.
 
@@ -176,9 +190,10 @@ Routing Guidelines:
    - Use `save_buyer_preferences` whenever the user sets or updates budget, trim, tax rate, APR, or package requirements.
    - Use `get_buyer_preferences` to display active settings.
    - Use `load_memory` when the user asks about past sessions, previously discussed cars, or remembered preferences.
-4. **Incoming Dealer Quotes**:
+4. **Incoming Dealer Quotes & Outbound Offer Dispatch (HITL)**:
    - Use `log_dealer_quote` to benchmark a dealer's quoted price/add-ons against deterministic OTD tiers and persist it to negotiation history.
    - Use `get_negotiation_history` to review logged quotes and messages for a VIN.
+   - Only call `send_counter_offer_email` when the user explicitly asks to send or dispatch a counter-offer email; it requires human-in-the-loop confirmation before execution.
 
 Always ground every price, VIN, tax figure, and OTD number in tool outputs. Never fabricate real-world listings or unverified numbers.""",
         tools=[
@@ -186,6 +201,7 @@ Always ground every price, VIN, tax figure, and OTD number in tool outputs. Neve
             get_buyer_preferences,
             log_dealer_quote,
             get_negotiation_history,
+            hitl_send_offer_tool,
             load_memory,
         ],
         sub_agents=[inventory_scout, deal_analysis_pipeline],
@@ -199,6 +215,7 @@ Always ground every price, VIN, tax figure, and OTD number in tool outputs. Neve
             compaction_interval=12,
             overlap_size=2,
         ),
+        resumability_config=ResumabilityConfig(is_resumable=True),
     )
     return coordinator, adk_app
 

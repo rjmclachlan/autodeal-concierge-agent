@@ -199,3 +199,116 @@ class QuoteComparisonResult(BaseModel):
     verdict: Literal["ACCEPT", "COUNTER_HARD", "WALK_AWAY"]
     recommended_counter_otd: float
     notes: str | None = None
+
+
+class QuoteRecord(BaseModel):
+    """Persisted dealer quote entry."""
+
+    id: int
+    quote_date: str
+    quoted_selling_price: float
+    doc_fee: float
+    mandatory_addons_cost: float
+    total_otd: float
+    verdict: str | None = None
+    notes: str | None = None
+
+
+class NegotiationLogEntry(BaseModel):
+    """Persisted negotiation timeline entry."""
+
+    timestamp: str
+    direction: str
+    channel: str
+    stage: str
+    summary: str
+    next_action: str | None = None
+
+
+class NegotiationHistoryData(BaseModel):
+    """Combined quote and negotiation message history for a VIN."""
+
+    vin: str
+    quotes: list[QuoteRecord] = Field(default_factory=list)
+    logs: list[NegotiationLogEntry] = Field(default_factory=list)
+
+
+class BaseToolResponse(BaseModel):
+    """Base structured response envelope exposed to the LLM for all ADK tools."""
+
+    status: Literal["ok", "error", "approved", "pending_confirmation"]
+    error_code: str | None = None
+    message: str | None = None
+
+
+class SearchInventoryResponse(BaseToolResponse):
+    """Typed output schema for search_inventory."""
+
+    total_matches: int = 0
+    vehicles: list[VehicleSummary] = Field(default_factory=list)
+
+
+class VehicleDetailsResponse(BaseToolResponse):
+    """Typed output schema for get_vehicle_details."""
+
+    vehicle: VehicleDetail | None = None
+
+
+class PriceDropsResponse(BaseToolResponse):
+    """Typed output schema for get_recent_price_drops."""
+
+    total_drops: int = 0
+    price_drops: list[PriceDropEvent] = Field(default_factory=list)
+
+
+class DealScoreResponse(BaseToolResponse):
+    """Typed output schema for score_vehicle_deal."""
+
+    deal_score: DealScoreResult | None = None
+
+
+class OtdMatrixResponse(BaseToolResponse):
+    """Typed output schema for calculate_otd_matrix."""
+
+    otd_matrix: OtdMatrixResult | None = None
+
+
+class MarketIntelResponse(BaseToolResponse):
+    """Typed output schema for analyze_market_intelligence."""
+
+    market_intel: MarketIntelResult | None = None
+
+
+class BuyerPreferencesResponse(BaseToolResponse):
+    """Typed output schema for save_buyer_preferences and get_buyer_preferences."""
+
+    preferences: BuyerPreferences | None = None
+
+
+class LogQuoteResponse(BaseToolResponse):
+    """Typed output schema for log_dealer_quote."""
+
+    quote_comparison: QuoteComparisonResult | None = None
+
+
+class NegotiationHistoryResponse(BaseToolResponse):
+    """Typed output schema for get_negotiation_history."""
+
+    history: NegotiationHistoryData | None = None
+
+
+class StrategyApprovalResponse(BaseToolResponse):
+    """Typed output schema for approve_negotiation_strategy."""
+
+    approval_summary: str = ""
+
+
+class SendCounterOfferResponse(BaseToolResponse):
+    """Typed output schema for the HITL-gated send_counter_offer_email tool."""
+
+    vin: str
+    dealer_name: str | None = None
+    offer_otd_usd: float | None = None
+    confirmation_required: bool = False
+    dispatched: bool = False
+    log_id: int | None = None

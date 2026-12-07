@@ -19,12 +19,19 @@ def test_server_health_metrics_and_agent_card():
         body = health.json()
         assert body["status"] == "healthy"
         assert body["active_synthetic_vehicles"] > 0
+        assert set(body["model_routing"].keys()) == {
+            "fast_tier",
+            "coordinator_tier",
+            "reasoning_tier",
+        }
 
         metrics = client.get("/metrics")
         assert metrics.status_code == 200
         m_body = metrics.json()
         assert "tool_calls_total" in m_body
         assert "guardrail_blocks_total" in m_body
+        assert "intended_actions_logged_total" in m_body
+        assert "pii_redactions_total" in m_body
 
         card = client.get("/.well-known/agent.json")
         assert card.status_code == 200

@@ -2,19 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from google.adk.tools import ToolContext
 
 from autodeal_agent.db import repository
-
-
-def _not_found(vin: str) -> dict[str, Any]:
-    return {
-        "status": "error",
-        "error_code": "VEHICLE_NOT_FOUND",
-        "message": f"No synthetic vehicle found matching VIN '{vin}'. Call search_inventory to list valid VINs.",
-    }
+from autodeal_agent.schemas import (
+    PriceDropEvent,
+    PriceDropsResponse,
+    PricePoint,
+    SearchInventoryResponse,
+    VehicleDetail,
+    VehicleDetailsResponse,
+    VehicleSummary,
+)
 
 
 def search_inventory(
@@ -27,7 +26,7 @@ def search_inventory(
     exterior_color: str | None = None,
     limit: int = 8,
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> SearchInventoryResponse:
     """Search active synthetic Bay Area vehicle inventory matching buyer filters.
 
     Args:
@@ -42,7 +41,7 @@ def search_inventory(
         tool_context: ADK tool context for storing shortlisted VINs in session state.
 
     Returns:
-        Structured dictionary with status, total_matches, and compact vehicle summaries.
+        Typed SearchInventoryResponse with status, total_matches, and compact vehicle summaries.
     """
     clamped_limit = max(1, min(int(limit), 25))
     rows = repository.search_vehicles(
@@ -57,43 +56,44 @@ def search_inventory(
     )
 
     vehicles = [
-        {
-            "vin": r["vin"],
-            "year": r["year"],
-            "model": r["model"],
-            "trim": r["trim"],
-            "exterior_color": r["exterior_color"],
-            "dealer_name": r["dealer_name"],
-            "dealer_city": r["dealer_city"],
-            "msrp": r["msrp"],
-            "current_price": r["current_price"],
-            "dealer_website_price": r["dealer_website_price"],
-            "dealer_adds": r["dealer_adds"],
-            "days_on_lot": r["estimated_days_on_lot"],
-            "has_sport_package": bool(r["has_sport_package"]),
-            "has_massage_seats": bool(r["has_massage_seats"]),
-            "wheel_size": r["wheel_size"],
-            "availability_status": r["availability_status"],
-        }
+        VehicleSummary(
+            vin=r["vin"],
+            year=r["year"],
+            model=r["model"],
+            trim=r["trim"],
+            exterior_color=r["exterior_color"],
+            dealer_name=r["dealer_name"],
+            dealer_city=r["dealer_city"],
+            dealer_region=r["dealer_region"],
+            msrp=r["msrp"],
+            current_price=r["current_price"],
+            dealer_website_price=r["dealer_website_price"],
+            dealer_adds=r["dealer_adds"],
+            days_on_lot=r["estimated_days_on_lot"],
+            has_sport_package=bool(r["has_sport_package"]),
+            has_massage_seats=bool(r["has_massage_seats"]),
+            wheel_size=r["wheel_size"],
+            availability_status=r["availability_status"],
+        )
         for r in rows
     ]
 
     if tool_context is not None:
-        tool_context.state["last_search_vins"] = [v["vin"] for v in vehicles]
+        tool_context.state["last_search_vins"] = [v.vin for v in vehicles]
         if vehicles and not tool_context.state.get("active_vin"):
-            tool_context.state["active_vin"] = vehicles[0]["vin"]
+            tool_context.state["active_vin"] = vehicles[0].vin
 
-    return {
-        "status": "ok",
-        "total_matches": len(vehicles),
-        "vehicles": vehicles,
-    }
+    return SearchInventoryResponse(
+        status="ok",
+        total_matches=len(vehicles),
+        vehicles=vehicles,
+    )
 
 
 def get_vehicle_details(
     vin: str,
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> VehicleDetailsResponse:
     """Retrieve complete vehicle specifications, dealer add-ons, and price history by VIN.
 
     Args:
@@ -101,52 +101,56 @@ def get_vehicle_details(
         tool_context: ADK tool context for tracking the active VIN in session state.
 
     Returns:
-        Structured dictionary containing full specs, add-on disclosures, and price history.
+        Typed VehicleDetailsResponse containing full specs, add-ons, and price history.
     """
     row = repository.get_vehicle_by_vin(vin)
     if row is None:
-        return _not_found(vin)
+        return VehicleDetailsResponse(
+            status="error",
+            error_code="VEHICLE_NOT_FOUND",
+            message=(
+                f"No synthetic vehicle found matching VIN '{vin}'. "
+                "Call search_inventory to list valid VINs."
+            ),
+        )
 
-    history = repository.get_price_history(vin)
+    history = [PricePoint(**pt) for pt in repository.get_price_history(vin)]
     if tool_context is not None:
         tool_context.state["active_vin"] = row["vin"]
 
-    return {
-        "status": "ok",
-        "vehicle": {
-            "vin": row["vin"],
-            "year": row["year"],
-            "model": row["model"],
-            "trim": row["trim"],
-            "body_style": row["body_style"],
-            "exterior_color": row["exterior_color"],
-            "interior_color": row["interior_color"],
-            "dealer_name": row["dealer_name"],
-            "dealer_city": row["dealer_city"],
-            "dealer_region": row["dealer_region"],
-            "stock_number": row["stock_number"],
-            "mileage": row["mileage"],
-            "msrp": row["msrp"],
-            "current_price": row["current_price"],
-            "dealer_website_price": row["dealer_website_price"],
-            "price_discrepancy": row["price_discrepancy"],
-            "dealer_adds": row["dealer_adds"],
-            "dealer_adds_description": row["dealer_adds_description"],
-            "days_on_lot": row["estimated_days_on_lot"],
-            "availability_status": row["availability_status"],
-            "status": row["status"],
-            "has_sport_package": bool(row["has_sport_package"]),
-            "has_massage_seats": bool(row["has_massage_seats"]),
-            "wheel_size": row["wheel_size"],
-            "price_history": history,
-        },
-    }
+    detail = VehicleDetail(
+        vin=row["vin"],
+        year=row["year"],
+        model=row["model"],
+        trim=row["trim"],
+        body_style=row["body_style"],
+        exterior_color=row["exterior_color"],
+        interior_color=row["interior_color"],
+        dealer_name=row["dealer_name"],
+        dealer_city=row["dealer_city"],
+        dealer_region=row["dealer_region"],
+        stock_number=row["stock_number"],
+        mileage=row["mileage"],
+        msrp=row["msrp"],
+        current_price=row["current_price"],
+        dealer_website_price=row["dealer_website_price"],
+        price_discrepancy=row["price_discrepancy"],
+        dealer_adds=row["dealer_adds"],
+        dealer_adds_description=row["dealer_adds_description"],
+        days_on_lot=row["estimated_days_on_lot"],
+        availability_status=row["availability_status"],
+        has_sport_package=bool(row["has_sport_package"]),
+        has_massage_seats=bool(row["has_massage_seats"]),
+        wheel_size=row["wheel_size"],
+        price_history=history,
+    )
+    return VehicleDetailsResponse(status="ok", vehicle=detail)
 
 
 def get_recent_price_drops(
     days: int = 30,
     limit: int = 10,
-) -> dict[str, Any]:
+) -> PriceDropsResponse:
     """List recent vehicle price markdowns across syndicated and direct dealer channels.
 
     Args:
@@ -154,12 +158,13 @@ def get_recent_price_drops(
         limit: Maximum number of markdown events to return (1-25, default 10).
 
     Returns:
-        Structured dictionary containing chronological price drop events and savings amounts.
+        Typed PriceDropsResponse containing chronological price drop events and savings.
     """
     clamped_limit = max(1, min(int(limit), 25))
-    drops = repository.get_recent_drops(days=max(1, int(days)), limit=clamped_limit)
-    return {
-        "status": "ok",
-        "total_drops": len(drops),
-        "price_drops": drops,
-    }
+    raw_drops = repository.get_recent_drops(days=max(1, int(days)), limit=clamped_limit)
+    drops = [PriceDropEvent(**item) for item in raw_drops]
+    return PriceDropsResponse(
+        status="ok",
+        total_drops=len(drops),
+        price_drops=drops,
+    )

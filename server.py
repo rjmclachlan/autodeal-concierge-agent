@@ -45,7 +45,11 @@ def create_server():
         return {
             "status": "healthy",
             "service": "autodeal-concierge-agent",
-            "model": settings.gemini_model,
+            "model_routing": {
+                "fast_tier": settings.fast_model,
+                "coordinator_tier": settings.coordinator_model,
+                "reasoning_tier": settings.reasoning_model,
+            },
             "active_synthetic_vehicles": count_vehicles(settings.autodeal_db_path),
         }
 

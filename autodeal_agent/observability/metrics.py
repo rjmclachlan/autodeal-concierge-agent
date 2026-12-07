@@ -25,6 +25,8 @@ class MetricsRegistry:
             self._prompt_tokens: int = 0
             self._completion_tokens: int = 0
             self._guardrail_blocks: int = 0
+            self._intended_actions_logged: int = 0
+            self._pii_redactions: int = 0
 
     def record_agent_invocation(self, agent_name: str) -> None:
         with self._lock:
@@ -49,6 +51,14 @@ class MetricsRegistry:
         with self._lock:
             self._guardrail_blocks += 1
 
+    def record_intended_action(self, count: int = 1) -> None:
+        with self._lock:
+            self._intended_actions_logged += max(0, int(count))
+
+    def record_pii_redactions(self, count: int) -> None:
+        with self._lock:
+            self._pii_redactions += max(0, int(count))
+
     def snapshot(self) -> dict[str, Any]:
         """Return a JSON-serializable summary of all recorded metrics."""
         with self._lock:
@@ -71,6 +81,8 @@ class MetricsRegistry:
                 "prompt_tokens_total": self._prompt_tokens,
                 "completion_tokens_total": self._completion_tokens,
                 "guardrail_blocks_total": self._guardrail_blocks,
+                "intended_actions_logged_total": self._intended_actions_logged,
+                "pii_redactions_total": self._pii_redactions,
             }
 
 

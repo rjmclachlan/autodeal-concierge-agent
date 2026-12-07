@@ -33,11 +33,15 @@ def _cmd_seed() -> int:
 def _print_agent_tree(agent, indent: int = 0) -> None:
     prefix = "  " * indent
     kind = type(agent).__name__
+    model_val = getattr(agent, "model", None)
+    model_str = f" [model={model_val}]" if model_val else ""
     tools = [
-        getattr(t, "name", getattr(t, "__name__", str(t))) for t in getattr(agent, "tools", [])
+        f"{getattr(t, 'name', getattr(t, '__name__', str(t)))}"
+        f"{' (HITL)' if getattr(t, '_require_confirmation', False) else ''}"
+        for t in getattr(agent, "tools", [])
     ]
     tool_str = f" | tools={tools}" if tools else ""
-    print(f"{prefix}- {agent.name} ({kind}){tool_str}")
+    print(f"{prefix}- {agent.name} ({kind}){model_str}{tool_str}")
     for sub in getattr(agent, "sub_agents", []) or []:
         _print_agent_tree(sub, indent + 1)
 

@@ -22,6 +22,12 @@ class Settings(BaseSettings):
     )
 
     gemini_model: str = Field(default="gemini-2.5-flash", alias="GEMINI_MODEL")
+    fast_model: str = Field(default="gemini-2.5-flash-lite", alias="GEMINI_FAST_MODEL")
+    coordinator_model: str = Field(
+        default="gemini-2.5-flash",
+        alias="GEMINI_COORDINATOR_MODEL",
+    )
+    reasoning_model: str = Field(default="gemini-2.5-pro", alias="GEMINI_REASONING_MODEL")
     autodeal_db_path: str = Field(
         default=str(PROJECT_ROOT / "data" / "synthetic_inventory.db"),
         alias="AUTODEAL_DB_PATH",

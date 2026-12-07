@@ -11,6 +11,7 @@ from autodeal_agent.tools.negotiation_tools import (
     get_negotiation_history,
     log_dealer_quote,
     save_buyer_preferences,
+    send_counter_offer_email,
 )
 from autodeal_agent.tools.valuation_tools import (
     analyze_market_intelligence,
@@ -30,4 +31,5 @@ __all__ = [
     "save_buyer_preferences",
     "score_vehicle_deal",
     "search_inventory",
+    "send_counter_offer_email",
 ]

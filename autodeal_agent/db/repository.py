@@ -254,6 +254,41 @@ def get_negotiation_history(vin: str, db_path: str | Path | None = None) -> dict
     return {"vin": vin.upper(), "quotes": quotes, "logs": logs}
 
 
+def log_outbound_offer(
+    *,
+    vin: str,
+    dealer_name: str,
+    subject: str,
+    offer_otd_usd: float,
+    summary: str,
+    db_path: str | Path | None = None,
+) -> int:
+    """Persist an approved outbound counter-offer event to negotiation_logs."""
+    path = ensure_seeded_db(db_path)
+    now = datetime.now(UTC)
+    now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    ts_human = now.strftime("%Y-%m-%d %H:%M:%S")
+    full_summary = f"[{subject}] Target OTD ${offer_otd_usd:,.2f}: {summary}"
+
+    with get_db_connection(path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO negotiation_logs (
+                dealer_name, vin, timestamp, direction, channel, stage, summary, next_action, created_at
+            ) VALUES (?, ?, ?, 'OUTBOUND', 'Email', 'Counter-Offer', ?, ?, ?)
+            """,
+            (
+                dealer_name,
+                vin.upper(),
+                ts_human,
+                full_summary,
+                "Await dealer internet manager response",
+                now_iso,
+            ),
+        )
+        return int(cur.lastrowid or 0)
+
+
 def count_vehicles(db_path: str | Path | None = None) -> int:
     """Return total active vehicle count."""
     path = ensure_seeded_db(db_path)

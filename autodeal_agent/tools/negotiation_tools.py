@@ -1,4 +1,4 @@
-"""Buyer preferences, quote logging, and loop-termination tools."""
+"""Buyer preferences, quote logging, HITL offer dispatch, and loop-termination tools."""
 
 from __future__ import annotations
 
@@ -9,7 +9,18 @@ from google.adk.tools import ToolContext
 from autodeal_agent.config import DEFAULT_BUYER_PROFILE
 from autodeal_agent.db import repository
 from autodeal_agent.domain.otd import compute_otd_breakdown, compute_otd_matrix
-from autodeal_agent.schemas import BuyerPreferences, QuoteComparisonResult
+from autodeal_agent.schemas import (
+    BuyerPreferences,
+    BuyerPreferencesResponse,
+    LogQuoteResponse,
+    NegotiationHistoryData,
+    NegotiationHistoryResponse,
+    NegotiationLogEntry,
+    QuoteComparisonResult,
+    QuoteRecord,
+    SendCounterOfferResponse,
+    StrategyApprovalResponse,
+)
 
 
 def save_buyer_preferences(
@@ -21,7 +32,7 @@ def save_buyer_preferences(
     finance_apr_pct: float | None = None,
     target_region: str | None = None,
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> BuyerPreferencesResponse:
     """Save or update buyer budget, spec requirements, and tax/APR assumptions.
 
     Persists preferences under user:preferences in session state and marks session
@@ -38,7 +49,7 @@ def save_buyer_preferences(
         tool_context: ADK tool context for state persistence.
 
     Returns:
-        Structured dictionary confirming the validated buyer preferences.
+        Typed BuyerPreferencesResponse confirming the validated buyer preferences.
     """
     current = dict(DEFAULT_BUYER_PROFILE)
     if tool_context is not None and isinstance(tool_context.state.get("user:preferences"), dict):
@@ -60,33 +71,32 @@ def save_buyer_preferences(
     try:
         validated = BuyerPreferences(**current)
     except Exception as exc:
-        return {
-            "status": "error",
-            "error_code": "INVALID_PREFERENCES",
-            "message": f"Invalid buyer preference value: {exc}",
-        }
+        return BuyerPreferencesResponse(
+            status="error",
+            error_code="INVALID_PREFERENCES",
+            message=f"Invalid buyer preference value: {exc}",
+        )
 
-    prefs_dict = validated.model_dump()
     if tool_context is not None:
-        tool_context.state["user:preferences"] = prefs_dict
+        tool_context.state["user:preferences"] = validated.model_dump()
         tool_context.state["memory_dirty"] = True
 
-    return {"status": "ok", "preferences": prefs_dict}
+    return BuyerPreferencesResponse(status="ok", preferences=validated)
 
 
-def get_buyer_preferences(tool_context: ToolContext | None = None) -> dict[str, Any]:
+def get_buyer_preferences(tool_context: ToolContext | None = None) -> BuyerPreferencesResponse:
     """Retrieve the active buyer budget, spec requirements, and tax/finance profile.
 
     Args:
         tool_context: ADK tool context containing user:preferences.
 
     Returns:
-        Structured dictionary with current buyer preferences.
+        Typed BuyerPreferencesResponse with current buyer preferences.
     """
     current = dict(DEFAULT_BUYER_PROFILE)
     if tool_context is not None and isinstance(tool_context.state.get("user:preferences"), dict):
         current.update(tool_context.state["user:preferences"])
-    return {"status": "ok", "preferences": BuyerPreferences(**current).model_dump()}
+    return BuyerPreferencesResponse(status="ok", preferences=BuyerPreferences(**current))
 
 
 def log_dealer_quote(
@@ -96,7 +106,7 @@ def log_dealer_quote(
     doc_fee: float = 85.0,
     notes: str | None = None,
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> LogQuoteResponse:
     """Log an inbound dealer quote and benchmark it against deterministic OTD tiers.
 
     Args:
@@ -108,22 +118,22 @@ def log_dealer_quote(
         tool_context: ADK tool context for updating active_vin and negotiation_stage.
 
     Returns:
-        Structured dictionary with persisted quote_id, calculated OTD, target tiers,
+        Typed LogQuoteResponse with quote_id, calculated OTD, target tiers,
         and deterministic verdict ('ACCEPT', 'COUNTER_HARD', or 'WALK_AWAY').
     """
     vehicle = repository.get_vehicle_by_vin(vin)
     if vehicle is None:
-        return {
-            "status": "error",
-            "error_code": "VEHICLE_NOT_FOUND",
-            "message": f"Cannot log quote; VIN '{vin}' does not exist.",
-        }
+        return LogQuoteResponse(
+            status="error",
+            error_code="VEHICLE_NOT_FOUND",
+            message=f"Cannot log quote; VIN '{vin}' does not exist.",
+        )
     if quoted_selling_price <= 0:
-        return {
-            "status": "error",
-            "error_code": "INVALID_PRICE",
-            "message": "quoted_selling_price must be greater than zero.",
-        }
+        return LogQuoteResponse(
+            status="error",
+            error_code="INVALID_PRICE",
+            message="quoted_selling_price must be greater than zero.",
+        )
 
     prefs = dict(DEFAULT_BUYER_PROFILE)
     if tool_context is not None and isinstance(tool_context.state.get("user:preferences"), dict):
@@ -194,33 +204,38 @@ def log_dealer_quote(
         recommended_counter_otd=rec_counter,
         notes=notes,
     )
-    return {"status": "ok", "quote_comparison": comparison.model_dump()}
+    return LogQuoteResponse(status="ok", quote_comparison=comparison)
 
 
-def get_negotiation_history(vin: str) -> dict[str, Any]:
+def get_negotiation_history(vin: str) -> NegotiationHistoryResponse:
     """Retrieve all logged dealer quotes and negotiation messages for a VIN.
 
     Args:
         vin: The 17-character synthetic vehicle VIN.
 
     Returns:
-        Structured dictionary with quotes list and chronological negotiation logs.
+        Typed NegotiationHistoryResponse with quotes list and chronological logs.
     """
     vehicle = repository.get_vehicle_by_vin(vin)
     if vehicle is None:
-        return {
-            "status": "error",
-            "error_code": "VEHICLE_NOT_FOUND",
-            "message": f"No vehicle found for VIN '{vin}'.",
-        }
-    history = repository.get_negotiation_history(vin)
-    return {"status": "ok", "history": history}
+        return NegotiationHistoryResponse(
+            status="error",
+            error_code="VEHICLE_NOT_FOUND",
+            message=f"No vehicle found for VIN '{vin}'.",
+        )
+    raw_history = repository.get_negotiation_history(vin)
+    history = NegotiationHistoryData(
+        vin=raw_history["vin"],
+        quotes=[QuoteRecord(**q) for q in raw_history["quotes"]],
+        logs=[NegotiationLogEntry(**entry) for entry in raw_history["logs"]],
+    )
+    return NegotiationHistoryResponse(status="ok", history=history)
 
 
 def approve_negotiation_strategy(
     approval_summary: str,
     tool_context: ToolContext | None = None,
-) -> dict[str, Any]:
+) -> StrategyApprovalResponse:
     """Approve the drafted negotiation strategy and exit the critique refinement loop.
 
     Called exclusively by the StrategyCriticAgent once all OTD math, add-on removals,
@@ -231,14 +246,120 @@ def approve_negotiation_strategy(
         tool_context: ADK tool context used to set actions.escalate = True.
 
     Returns:
-        Structured confirmation dictionary.
+        Typed StrategyApprovalResponse confirming approval.
     """
     if tool_context is not None:
         tool_context.state["strategy_approved"] = True
         tool_context.state["approval_summary"] = approval_summary
         tool_context.actions.escalate = True
 
-    return {
-        "status": "approved",
-        "approval_summary": approval_summary,
-    }
+    return StrategyApprovalResponse(
+        status="approved",
+        approval_summary=approval_summary,
+    )
+
+
+def send_counter_offer_email(
+    vin: str,
+    subject: str,
+    email_body: str,
+    offer_otd_usd: float,
+    tool_context: ToolContext | None = None,
+) -> SendCounterOfferResponse:
+    """Dispatch an outbound counter-offer email to a dealership with Human-in-the-Loop approval.
+
+    This high-stakes action pauses for explicit human confirmation via ADK's native
+    ToolConfirmation mechanism (`require_confirmation=True` + `request_confirmation`)
+    before logging and dispatching the outbound offer.
+
+    Args:
+        vin: The 17-character synthetic vehicle VIN being negotiated.
+        subject: Concise email subject line referencing the stock number or VIN.
+        email_body: Full counter-offer email text to send to the dealer internet manager.
+        offer_otd_usd: Exact Out-The-Door USD offer amount proposed in the email.
+        tool_context: ADK tool context providing tool_confirmation and request_confirmation.
+
+    Returns:
+        Typed SendCounterOfferResponse indicating pending confirmation, rejection, or dispatch.
+    """
+    vehicle = repository.get_vehicle_by_vin(vin)
+    if vehicle is None:
+        return SendCounterOfferResponse(
+            status="error",
+            error_code="VEHICLE_NOT_FOUND",
+            message=f"Cannot dispatch counter-offer; VIN '{vin}' does not exist.",
+            vin=vin,
+        )
+
+    if offer_otd_usd <= 0:
+        return SendCounterOfferResponse(
+            status="error",
+            error_code="INVALID_OFFER_AMOUNT",
+            message="offer_otd_usd must be a positive USD amount.",
+            vin=vehicle["vin"],
+            dealer_name=vehicle["dealer_name"],
+        )
+
+    confirmation = getattr(tool_context, "tool_confirmation", None) if tool_context else None
+    if confirmation is None:
+        if tool_context is not None and hasattr(tool_context, "request_confirmation"):
+            tool_context.request_confirmation(
+                hint=(
+                    f"Confirm sending counter-offer email to {vehicle['dealer_name']} "
+                    f"for VIN {vehicle['vin']} at ${offer_otd_usd:,.2f} OTD?"
+                ),
+                payload={
+                    "vin": vehicle["vin"],
+                    "dealer_name": vehicle["dealer_name"],
+                    "subject": subject,
+                    "offer_otd_usd": round(float(offer_otd_usd), 2),
+                    "email_preview": email_body[:280],
+                },
+            )
+        return SendCounterOfferResponse(
+            status="pending_confirmation",
+            message=(
+                f"Human approval required before sending ${offer_otd_usd:,.2f} OTD offer "
+                f"to {vehicle['dealer_name']} for VIN {vehicle['vin']}."
+            ),
+            vin=vehicle["vin"],
+            dealer_name=vehicle["dealer_name"],
+            offer_otd_usd=round(float(offer_otd_usd), 2),
+            confirmation_required=True,
+            dispatched=False,
+        )
+
+    if not confirmation.confirmed:
+        return SendCounterOfferResponse(
+            status="error",
+            error_code="HUMAN_REJECTED",
+            message="Counter-offer dispatch was declined by the user.",
+            vin=vehicle["vin"],
+            dealer_name=vehicle["dealer_name"],
+            offer_otd_usd=round(float(offer_otd_usd), 2),
+            confirmation_required=False,
+            dispatched=False,
+        )
+
+    log_id = repository.log_outbound_offer(
+        vin=vehicle["vin"],
+        dealer_name=vehicle["dealer_name"],
+        subject=subject,
+        offer_otd_usd=float(offer_otd_usd),
+        summary=email_body[:240],
+    )
+    if tool_context is not None:
+        tool_context.state["active_vin"] = vehicle["vin"]
+        tool_context.state["negotiation_stage"] = "OFFER_SENT"
+        tool_context.state["memory_dirty"] = True
+
+    return SendCounterOfferResponse(
+        status="ok",
+        message=f"Approved counter-offer logged & dispatched to {vehicle['dealer_name']}.",
+        vin=vehicle["vin"],
+        dealer_name=vehicle["dealer_name"],
+        offer_otd_usd=round(float(offer_otd_usd), 2),
+        confirmation_required=False,
+        dispatched=True,
+        log_id=log_id,
+    )
