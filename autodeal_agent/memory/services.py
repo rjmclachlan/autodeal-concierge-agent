@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import override
@@ -37,6 +40,7 @@ class PersistentJsonMemoryService(InMemoryMemoryService):
         super().__init__()
         self.storage_path = Path(storage_path)
         self.storage_path.parent.mkdir(parents=True, exist_ok=True)
+        self._file_write_lock = threading.Lock()
         self._load_from_disk()
 
     def _load_from_disk(self) -> None:
@@ -66,7 +70,7 @@ class PersistentJsonMemoryService(InMemoryMemoryService):
                     loaded_sessions[real_sess_key] = events
                 self._session_events[user_key] = loaded_sessions
 
-    def _flush_to_disk(self) -> None:
+    def _build_serialized_payload(self) -> str:
         serializable: dict[str, dict[str, list[dict[str, object]]]] = {}
         with self._lock:
             for (app_name, user_id), sessions_map in self._session_events.items():
@@ -77,11 +81,21 @@ class PersistentJsonMemoryService(InMemoryMemoryService):
                     serializable[composite_key][key_str] = [
                         ev.model_dump(mode="json", exclude_none=True) for ev in events
                     ]
+        return json.dumps({"version": 1, "sessions": serializable}, indent=2)
 
-        payload = {"version": 1, "sessions": serializable}
+    def _write_atomic_sync(self, serialized_json: str) -> None:
         tmp_path = self.storage_path.with_suffix(".tmp")
-        tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        tmp_path.replace(self.storage_path)
+        with self._file_write_lock:
+            with tmp_path.open("w", encoding="utf-8") as fh:
+                fh.write(serialized_json)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, self.storage_path)
+
+    async def _flush_to_disk_async(self) -> None:
+        """Persist memory store off the event loop using non-blocking async thread I/O."""
+        serialized_json = await asyncio.to_thread(self._build_serialized_payload)
+        await asyncio.to_thread(self._write_atomic_sync, serialized_json)
 
     @staticmethod
     def _redact_session_copy(session: Session) -> Session:
@@ -102,7 +116,7 @@ class PersistentJsonMemoryService(InMemoryMemoryService):
     async def add_session_to_memory(self, session: Session) -> None:
         sanitized_session = self._redact_session_copy(session)
         await super().add_session_to_memory(sanitized_session)
-        self._flush_to_disk()
+        await self._flush_to_disk_async()
 
     @override
     async def add_events_to_memory(
@@ -131,7 +145,7 @@ class PersistentJsonMemoryService(InMemoryMemoryService):
             session_id=session_id,
             custom_metadata=custom_metadata,
         )
-        self._flush_to_disk()
+        await self._flush_to_disk_async()
 
     @override
     async def delete_memory(
@@ -142,7 +156,7 @@ class PersistentJsonMemoryService(InMemoryMemoryService):
         memory_id: str | None = None,
     ) -> None:
         await super().delete_memory(app_name=app_name, user_id=user_id, memory_id=memory_id)
-        self._flush_to_disk()
+        await self._flush_to_disk_async()
 
 
 def create_session_service(

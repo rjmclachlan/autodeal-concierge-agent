@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -64,3 +65,36 @@ async def test_session_and_memory_factories():
 
     mem_svc = create_memory_service(settings)
     assert isinstance(mem_svc, PersistentJsonMemoryService)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_non_blocking_memory_writes(tmp_path: Path):
+    mem_path = tmp_path / "concurrent_mem.json"
+    svc = PersistentJsonMemoryService(mem_path)
+
+    async def _ingest(idx: int) -> None:
+        session = Session(
+            id=f"sess-{idx}",
+            app_name="autodeal_agent",
+            user_id="concurrent_buyer",
+            events=[
+                Event(
+                    author="user",
+                    content=types.Content(
+                        role="user",
+                        parts=[types.Part(text=f"Tracking S5 option #{idx} under $73,000.")],
+                    ),
+                )
+            ],
+        )
+        await svc.add_session_to_memory(session)
+
+    await asyncio.gather(*[_ingest(i) for i in range(5)])
+
+    reloaded = PersistentJsonMemoryService(mem_path)
+    resp = await reloaded.search_memory(
+        app_name="autodeal_agent",
+        user_id="concurrent_buyer",
+        query="Tracking S5 option",
+    )
+    assert len(resp.memories) == 5
